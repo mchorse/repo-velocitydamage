@@ -93,6 +93,8 @@ internal sealed class FormulaEngine
                 "-" => left - right,
                 "*" => left * right,
                 "/" => Math.Abs(right) < 0.00001f ? 0f : left / right,
+                "%" => Math.Abs(right) < 0.00001f ? 0f : left % right,
+                "^" => (float)Math.Pow(left, right),
                 _ => throw new InvalidOperationException($"Unsupported operator '{token.Text}'.")
             };
             stack.Push(result);
@@ -168,7 +170,7 @@ internal sealed class FormulaEngine
                 continue;
             }
 
-            if (c is '+' or '-' or '*' or '/' or '(' or ')')
+            if (c is '+' or '-' or '*' or '/' or '%' or '^' or '(' or ')')
             {
                 tokens.Add(Token.Symbol(c.ToString()));
 
@@ -280,9 +282,14 @@ internal sealed class FormulaEngine
         return true;
     }
 
-    private static bool IsOperator(Token token) => token.Type == TokenType.Symbol && token.Text is "+" or "-" or "*" or "/";
+    private static bool IsOperator(Token token) => token.Type == TokenType.Symbol && token.Text is "+" or "-" or "*" or "/" or "%" or "^";
 
-    private static int Precedence(Token token) => token.Text is "*" or "/" ? 2 : 1;
+    private static int Precedence(Token token) => token.Text switch
+    {
+        "^" or "%" => 3,
+        "*" or "/" => 2,
+        _ => 1
+    };
 
     private enum TokenType
     {

@@ -11,7 +11,7 @@ namespace VelocityDamage;
 [BepInPlugin("McHorse.VelocityDamage", "VelocityDamage", "1.0")]
 public class VelocityDamage : BaseUnityPlugin
 {
-    private const string DefaultFormula = "baseDamage * (1 + velocityDistance / 3)";
+    private const string DefaultFormula = "d * (1 + v / 3)";
     
     internal static VelocityDamage Instance { get; private set; } = null!;
     internal new static ManualLogSource Logger => Instance._logger;
@@ -26,11 +26,10 @@ public class VelocityDamage : BaseUnityPlugin
     {
         Instance = this;
         
-        // Prevent the plugin from being deleted
         this.gameObject.transform.parent = null;
         this.gameObject.hideFlags = HideFlags.HideAndDontSave;
 
-        _damageFormulaConfig = Config.Bind("Damage", "Formula", DefaultFormula, "Formula variables: baseDamage, velocityDistance (alias: speed). Supported operators: + - * / and parentheses.");
+        _damageFormulaConfig = Config.Bind("Damage", "Formula", DefaultFormula, "Formula variables: d/damage, v/velocity, l/level (current level number, 1-based). Supported operators: +, -, *, /, % (modulo), ^ (power), and parentheses.");
         _damageFormulaConfig.SettingChanged += OnDamageFormulaChanged;
         
         ReloadFormulaEngine(_damageFormulaConfig.Value, isRuntimeChange: false);
@@ -94,6 +93,8 @@ public class VelocityDamage : BaseUnityPlugin
 
     internal int ScaleCollisionDamage(int baseDamage, float velocityDistance)
     {
+        float currentLevel = SemiFunc.RunGetLevelsCompleted() + 1;
+
         if (_formulaEngine is null)
         {
             return Mathf.RoundToInt(baseDamage * (1f + (velocityDistance / 3f)));
@@ -101,9 +102,12 @@ public class VelocityDamage : BaseUnityPlugin
 
         var variables = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
         {
-            ["baseDamage"] = baseDamage,
-            ["velocityDistance"] = velocityDistance,
-            ["speed"] = velocityDistance
+            ["d"] = baseDamage,
+            ["damage"] = baseDamage,
+            ["v"] = velocityDistance,
+            ["velocity"] = velocityDistance,
+            ["l"] = currentLevel,
+            ["level"] = currentLevel
         };
 
         if (!_formulaEngine.TryEvaluate(variables, out float value, out string? error))
