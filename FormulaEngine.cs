@@ -6,37 +6,17 @@ namespace VelocityDamage;
 
 internal sealed class FormulaEngine
 {
-    private readonly List<Token> _rpn;
+    private readonly Dictionary<string, VariableBinding> _variables = new(StringComparer.OrdinalIgnoreCase);
+    private IFormulaNode _root = new ConstantNode(0f);
 
-    private FormulaEngine(List<Token> rpn)
-    {
-        _rpn = rpn;
-    }
+    internal FormulaEngine()
+    {}
 
     internal static bool TryCreate(string expression, out FormulaEngine? engine, out string? error)
     {
-        engine = null;
-        error = null;
+        engine = new FormulaEngine();
 
-        if (string.IsNullOrWhiteSpace(expression))
-        {
-            error = "Expression is empty.";
-            return false;
-        }
-
-        if (!Tokenize(expression, out List<Token>? infix, out error) || infix is null)
-        {
-            return false;
-        }
-
-        if (!ToRpn(infix, out List<Token>? rpn, out error) || rpn is null)
-        {
-            return false;
-        }
-
-        engine = new FormulaEngine(rpn);
-
-        return true;
+        return engine.TryParse(expression, out error);
     }
 
     internal static FormulaEngine FromKnownValid(string expression)
@@ -49,68 +29,47 @@ internal sealed class FormulaEngine
         return engine!;
     }
 
-    internal bool TryEvaluate(Dictionary<string, float> variables, out float value, out string? error)
+    internal void RegisterVariable(string name, float initialValue = 0f)
     {
-        value = 0f;
-        error = null;
-        var stack = new Stack<float>();
+        _variables[name] = new VariableBinding(initialValue);
+    }
 
-        foreach (Token token in _rpn)
+    internal void SetVariableValue(string name, float value)
+    {
+        if (_variables.TryGetValue(name, out VariableBinding? binding))
         {
-            if (token.Type == TokenType.Number)
-            {
-                stack.Push(token.NumberValue);
-
-                continue;
-            }
-
-            if (token.Type == TokenType.Variable)
-            {
-                if (!variables.TryGetValue(token.Text, out float variableValue))
-                {
-                    error = $"Unknown variable '{token.Text}'.";
-
-                    return false;
-                }
-
-                stack.Push(variableValue);
-
-                continue;
-            }
-
-            if (stack.Count < 2)
-            {
-                error = "Malformed expression.";
-
-                return false;
-            }
-
-            float right = stack.Pop();
-            float left = stack.Pop();
-            float result = token.Text switch
-            {
-                "+" => left + right,
-                "-" => left - right,
-                "*" => left * right,
-                "/" => Math.Abs(right) < 0.00001f ? 0f : left / right,
-                "%" => Math.Abs(right) < 0.00001f ? 0f : left % right,
-                "^" => (float)Math.Pow(left, right),
-                _ => throw new InvalidOperationException($"Unsupported operator '{token.Text}'.")
-            };
-            stack.Push(result);
+            binding.Value = value;
         }
+    }
 
-        if (stack.Count != 1)
+    internal bool TryParse(string expression, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(expression))
         {
-            error = "Malformed expression.";
-
+            error = "Expression is empty.";
             return false;
         }
 
-        value = stack.Pop();
-
+        if (!Tokenize(expression, out List<Token>? tokens, out error) || tokens is null)
+        {
+            return false;
+        }
+        var parser = new Parser(tokens);
+        if (!parser.TryParseExpression(_variables, out IFormulaNode? root, out error) || root is null)
+        {
+            return false;
+        }
+        if (!parser.IsAtEnd)
+        {
+            error = $"Unexpected token '{parser.Current.Text}'.";
+            return false;
+        }
+        _root = root;
         return true;
     }
+
+    internal bool TryEvaluate(out float value, out string? error) => _root.TryEvaluate(out value, out error);
 
     private static bool Tokenize(string expression, out List<Token>? tokens, out string? error)
     {
@@ -118,15 +77,12 @@ internal sealed class FormulaEngine
         error = null;
 
         int i = 0;
-
         while (i < expression.Length)
         {
             char c = expression[i];
-
             if (char.IsWhiteSpace(c))
             {
                 i++;
-
                 continue;
             }
 
@@ -134,168 +90,344 @@ internal sealed class FormulaEngine
             {
                 int start = i;
                 i++;
-
                 while (i < expression.Length && (char.IsDigit(expression[i]) || expression[i] == '.'))
                 {
                     i++;
                 }
 
                 string numText = expression[start..i];
-
                 if (!float.TryParse(numText, NumberStyles.Float, CultureInfo.InvariantCulture, out float number))
                 {
                     error = $"Invalid number '{numText}'.";
-
                     return false;
                 }
 
-                tokens.Add(Token.Number(number));
-
+                tokens.Add(new Token(TokenType.Number, numText, number));
                 continue;
             }
 
             if (char.IsLetter(c) || c == '_')
             {
                 int start = i;
-
                 i++;
-                
                 while (i < expression.Length && (char.IsLetterOrDigit(expression[i]) || expression[i] == '_'))
                 {
                     i++;
                 }
 
-                tokens.Add(Token.Variable(expression[start..i]));
-                
+                string name = expression[start..i];
+                tokens.Add(new Token(TokenType.Variable, name, 0f));
                 continue;
             }
 
             if (c is '+' or '-' or '*' or '/' or '%' or '^' or '(' or ')')
             {
-                tokens.Add(Token.Symbol(c.ToString()));
-
+                tokens.Add(new Token(TokenType.Symbol, c.ToString(), 0f));
                 i++;
-                
                 continue;
             }
 
             error = $"Unexpected character '{c}'.";
-
             return false;
         }
 
+        tokens.Add(new Token(TokenType.End, string.Empty, 0f));
         return true;
     }
 
-    private static bool ToRpn(List<Token> infix, out List<Token>? rpn, out string? error)
+    private interface IFormulaNode
     {
-        rpn = new List<Token>();
-        error = null;
-        var ops = new Stack<Token>();
-        bool expectOperand = true;
+        bool TryEvaluate(out float value, out string? error);
+    }
 
-        foreach (Token token in infix)
+    private sealed class ConstantNode : IFormulaNode
+    {
+        private readonly float _value;
+        internal ConstantNode(float value) => _value = value;
+
+        public bool TryEvaluate(out float value, out string? error)
         {
-            if (token.Type == TokenType.Number || token.Type == TokenType.Variable)
+            value = _value;
+            error = null;
+            return true;
+        }
+    }
+
+    private sealed class VariableBinding
+    {
+        internal float Value { get; set; }
+        internal VariableBinding(float value) => Value = value;
+    }
+
+    private sealed class VariableNode : IFormulaNode
+    {
+        private readonly string _name;
+        private readonly VariableBinding _binding;
+
+        internal VariableNode(string name, VariableBinding binding)
+        {
+            _name = name;
+            _binding = binding;
+        }
+
+        public bool TryEvaluate(out float value, out string? error)
+        {
+            value = _binding.Value;
+            error = null;
+            return true;
+        }
+    }
+
+    private sealed class UnaryNegateNode : IFormulaNode
+    {
+        private readonly IFormulaNode _inner;
+        internal UnaryNegateNode(IFormulaNode inner) => _inner = inner;
+
+        public bool TryEvaluate(out float value, out string? error)
+        {
+            if (!_inner.TryEvaluate(out float innerValue, out error))
             {
-                rpn.Add(token);
-
-                expectOperand = false;
-
-                continue;
+                value = 0f;
+                return false;
             }
 
-            if (token.Text == "(")
-            {
-                ops.Push(token);
-                
-                expectOperand = true;
+            value = -innerValue;
 
-                continue;
+            return true;
+        }
+    }
+
+    private sealed class BinaryOperatorNode : IFormulaNode
+    {
+        private readonly string _operator;
+        private readonly IFormulaNode _left;
+        private readonly IFormulaNode _right;
+
+        internal BinaryOperatorNode(string @operator, IFormulaNode left, IFormulaNode right)
+        {
+            _operator = @operator;
+            _left = left;
+            _right = right;
+        }
+
+        public bool TryEvaluate(out float value, out string? error)
+        {
+            value = 0f;
+
+            if (!_left.TryEvaluate(out float leftValue, out error))
+            {
+                return false;
             }
 
-            if (token.Text == ")")
+            if (!_right.TryEvaluate(out float rightValue, out error))
             {
-                bool foundLeftParen = false;
+                return false;
+            }
 
-                while (ops.Count > 0)
+            value = _operator switch
+            {
+                "+" => leftValue + rightValue,
+                "-" => leftValue - rightValue,
+                "*" => leftValue * rightValue,
+                "/" => Math.Abs(rightValue) < 0.00001f ? 0f : leftValue / rightValue,
+                "%" => Math.Abs(rightValue) < 0.00001f ? 0f : leftValue % rightValue,
+                "^" => (float)Math.Pow(leftValue, rightValue),
+                _ => throw new InvalidOperationException($"Unsupported operator '{_operator}'.")
+            };
+
+            error = null;
+
+            return true;
+        }
+    }
+
+    private sealed class Parser
+    {
+        private readonly List<Token> _tokens;
+        private int _index;
+
+        internal Parser(List<Token> tokens)
+        {
+            _tokens = tokens;
+            _index = 0;
+        }
+
+        internal Token Current => _tokens[_index];
+        internal bool IsAtEnd => Current.Type == TokenType.End;
+
+        internal bool TryParseExpression(Dictionary<string, VariableBinding> variables, out IFormulaNode? node, out string? error)
+        {
+            return TryParseAddSub(variables, out node, out error);
+        }
+
+        private bool TryParseAddSub(Dictionary<string, VariableBinding> variables, out IFormulaNode? node, out string? error)
+        {
+            if (!TryParseMulDiv(variables, out node, out error) || node is null)
+            {
+                return false;
+            }
+
+            while (Match("+") || Match("-"))
+            {
+                string op = Previous().Text;
+                if (!TryParseMulDiv(variables, out IFormulaNode? right, out error) || right is null)
                 {
-                    Token popped = ops.Pop();
-
-                    if (popped.Text == "(")
-                    {
-                        foundLeftParen = true;
-
-                        break;
-                    }
-
-                    rpn.Add(popped);
+                    return false;
                 }
 
-                if (!foundLeftParen)
+                node = new BinaryOperatorNode(op, node, right);
+            }
+
+            return true;
+        }
+
+        private bool TryParseMulDiv(Dictionary<string, VariableBinding> variables, out IFormulaNode? node, out string? error)
+        {
+            if (!TryParsePowMod(variables, out node, out error) || node is null)
+            {
+                return false;
+            }
+
+            while (Match("*") || Match("/"))
+            {
+                string op = Previous().Text;
+                if (!TryParsePowMod(variables, out IFormulaNode? right, out error) || right is null)
                 {
-                    error = "Mismatched parentheses.";
+                    return false;
+                }
+
+                node = new BinaryOperatorNode(op, node, right);
+            }
+
+            return true;
+        }
+
+        // User requested ^ and % with the same precedence level.
+        private bool TryParsePowMod(Dictionary<string, VariableBinding> variables, out IFormulaNode? node, out string? error)
+        {
+            if (!TryParseUnary(variables, out node, out error) || node is null)
+            {
+                return false;
+            }
+
+            while (Match("^") || Match("%"))
+            {
+                string op = Previous().Text;
+                if (!TryParseUnary(variables, out IFormulaNode? right, out error) || right is null)
+                {
+                    return false;
+                }
+
+                node = new BinaryOperatorNode(op, node, right);
+            }
+
+            return true;
+        }
+
+        private bool TryParseUnary(Dictionary<string, VariableBinding> variables, out IFormulaNode? node, out string? error)
+        {
+            error = null;
+
+            if (Match("-"))
+            {
+                if (!TryParseUnary(variables, out IFormulaNode? inner, out error) || inner is null)
+                {
+                    node = null;
+                    return false;
+                }
+
+                node = new UnaryNegateNode(inner);
+
+                return true;
+            }
+
+            return TryParsePrimary(variables, out node, out error);
+        }
+
+        private bool TryParsePrimary(Dictionary<string, VariableBinding> variables, out IFormulaNode? node, out string? error)
+        {
+            error = null;
+
+            if (MatchType(TokenType.Number))
+            {
+                node = new ConstantNode(Previous().NumberValue);
+
+                return true;
+            }
+
+            if (MatchType(TokenType.Variable))
+            {
+                string variableName = Previous().Text;
+
+                if (!variables.TryGetValue(variableName, out VariableBinding? binding))
+                {
+                    error = $"Unknown variable '{variableName}'. Register variables before parsing.";
+                    node = null;
 
                     return false;
                 }
 
-                expectOperand = false;
+                node = new VariableNode(variableName, binding);
 
-                continue;
+                return true;
             }
 
-            if (expectOperand && token.Text == "-")
+            if (Match("("))
             {
-                rpn.Add(Token.Number(0f));
+                if (!TryParseExpression(variables, out node, out error) || node is null)
+                {
+                    return false;
+                }
+
+                if (!Match(")"))
+                {
+                    error = "Missing closing parenthesis.";
+
+                    return false;
+                }
+
+                return true;
             }
-            else if (expectOperand)
-            {
-                error = $"Operator '{token.Text}' cannot appear here.";
 
-                return false;
-            }
+            error = $"Unexpected token '{Current.Text}'.";
+            node = null;
 
-            while (ops.Count > 0 && IsOperator(ops.Peek()) && Precedence(ops.Peek()) >= Precedence(token))
-            {
-                rpn.Add(ops.Pop());
-            }
-
-            ops.Push(token);
-
-            expectOperand = true;
+            return false;
         }
 
-        while (ops.Count > 0)
+        private bool Match(string symbol)
         {
-            Token popped = ops.Pop();
-
-            if (popped.Text is "(" or ")")
+            if (Current.Type == TokenType.Symbol && Current.Text == symbol)
             {
-                error = "Mismatched parentheses.";
+                _index++;
 
-                return false;
+                return true;
             }
 
-            rpn.Add(popped);
+            return false;
         }
 
-        return true;
+        private bool MatchType(TokenType type)
+        {
+            if (Current.Type == type)
+            {
+                _index++;
+                
+                return true;
+            }
+
+            return false;
+        }
+
+        private Token Previous() => _tokens[_index - 1];
     }
-
-    private static bool IsOperator(Token token) => token.Type == TokenType.Symbol && token.Text is "+" or "-" or "*" or "/" or "%" or "^";
-
-    private static int Precedence(Token token) => token.Text switch
-    {
-        "^" or "%" => 3,
-        "*" or "/" => 2,
-        _ => 1
-    };
 
     private enum TokenType
     {
         Number,
         Variable,
-        Symbol
+        Symbol,
+        End
     }
 
     private readonly struct Token
@@ -304,15 +436,11 @@ internal sealed class FormulaEngine
         internal readonly string Text;
         internal readonly float NumberValue;
 
-        private Token(TokenType type, string text, float numberValue)
+        internal Token(TokenType type, string text, float numberValue)
         {
             Type = type;
             Text = text;
             NumberValue = numberValue;
         }
-
-        internal static Token Number(float value) => new(TokenType.Number, string.Empty, value);
-        internal static Token Variable(string name) => new(TokenType.Variable, name, 0f);
-        internal static Token Symbol(string symbol) => new(TokenType.Symbol, symbol, 0f);
     }
 }

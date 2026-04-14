@@ -3,7 +3,6 @@ using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
 using System;
-using System.Collections.Generic;
 using UnityEngine;
 
 namespace VelocityDamage;
@@ -31,9 +30,16 @@ public class VelocityDamage : BaseUnityPlugin
 
         _damageFormulaConfig = Config.Bind("Damage", "Formula", DefaultFormula, "Formula variables: d/damage, v/velocity, l/level (current level number, 1-based). Supported operators: +, -, *, /, % (modulo), ^ (power), and parentheses.");
         _damageFormulaConfig.SettingChanged += OnDamageFormulaChanged;
-        
-        ReloadFormulaEngine(_damageFormulaConfig.Value, isRuntimeChange: false);
 
+        _formulaEngine = new FormulaEngine();
+        _formulaEngine.RegisterVariable("d");
+        _formulaEngine.RegisterVariable("damage");
+        _formulaEngine.RegisterVariable("v");
+        _formulaEngine.RegisterVariable("velocity");
+        _formulaEngine.RegisterVariable("l");
+        _formulaEngine.RegisterVariable("level");
+
+        ReloadFormulaEngine(_damageFormulaConfig.Value, isRuntimeChange: false);
         Patch();
 
         Logger.LogInfo($"{Info.Metadata.GUID} v{Info.Metadata.Version} has loaded!");
@@ -70,10 +76,10 @@ public class VelocityDamage : BaseUnityPlugin
 
     private void ReloadFormulaEngine(string formulaText, bool isRuntimeChange)
     {
-        if (FormulaEngine.TryCreate(formulaText, out FormulaEngine? parsedEngine, out string? parseError))
-        {
-            _formulaEngine = parsedEngine;
+        string? parseError = null;
 
+        if (_formulaEngine is not null && _formulaEngine.TryParse(formulaText, out parseError))
+        {
             Logger.LogInfo($"Damage formula {(isRuntimeChange ? "updated" : "loaded")}: {formulaText}");
             
             return;
@@ -87,8 +93,8 @@ public class VelocityDamage : BaseUnityPlugin
         }
 
         Logger.LogWarning($"Invalid startup formula '{formulaText}'. Using default '{DefaultFormula}'. Error: {parseError}");
-        
-        _formulaEngine = FormulaEngine.FromKnownValid(DefaultFormula);
+
+        _formulaEngine?.TryParse(DefaultFormula, out _);
     }
 
     internal int ScaleCollisionDamage(int baseDamage, float velocityDistance)
@@ -100,19 +106,19 @@ public class VelocityDamage : BaseUnityPlugin
             return Mathf.RoundToInt(baseDamage * (1f + (velocityDistance / 3f)));
         }
 
-        var variables = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["d"] = baseDamage,
-            ["damage"] = baseDamage,
-            ["v"] = velocityDistance,
-            ["velocity"] = velocityDistance,
-            ["l"] = currentLevel,
-            ["level"] = currentLevel
-        };
+        _formulaEngine.SetVariableValue("d", baseDamage);
+        _formulaEngine.SetVariableValue("damage", baseDamage);
+        _formulaEngine.SetVariableValue("v", velocityDistance);
+        _formulaEngine.SetVariableValue("velocity", velocityDistance);
+        _formulaEngine.SetVariableValue("l", currentLevel);
+        _formulaEngine.SetVariableValue("level", currentLevel);
 
-        if (!_formulaEngine.TryEvaluate(variables, out float value, out string? error))
+        Logger.LogInfo($"Velocity: velocityDistance={velocityDistance}, currentLevel={currentLevel}");
+
+        if (!_formulaEngine.TryEvaluate(out float value, out string? error))
         {
             Logger.LogWarning($"Failed to evaluate formula. Falling back to default. Error: {error}");
+            
             return Mathf.RoundToInt(baseDamage * (1f + (velocityDistance / 3f)));
         }
 
