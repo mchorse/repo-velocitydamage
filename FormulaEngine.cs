@@ -45,6 +45,7 @@ internal sealed class FormulaEngine
     internal bool TryParse(string expression, out string? error)
     {
         error = null;
+
         if (string.IsNullOrWhiteSpace(expression))
         {
             error = "Expression is empty.";
@@ -55,17 +56,23 @@ internal sealed class FormulaEngine
         {
             return false;
         }
+
         var parser = new Parser(tokens);
+
         if (!parser.TryParseExpression(_variables, out IFormulaNode? root, out error) || root is null)
         {
             return false;
         }
+
         if (!parser.IsAtEnd)
         {
             error = $"Unexpected token '{parser.Current.Text}'.";
+
             return false;
         }
+
         _root = root;
+
         return true;
     }
 
@@ -77,61 +84,77 @@ internal sealed class FormulaEngine
         error = null;
 
         int i = 0;
+
         while (i < expression.Length)
         {
             char c = expression[i];
+
             if (char.IsWhiteSpace(c))
             {
                 i++;
+
                 continue;
             }
 
             if (char.IsDigit(c) || c == '.')
             {
                 int start = i;
+                
                 i++;
+
                 while (i < expression.Length && (char.IsDigit(expression[i]) || expression[i] == '.'))
                 {
                     i++;
                 }
 
                 string numText = expression[start..i];
+
                 if (!float.TryParse(numText, NumberStyles.Float, CultureInfo.InvariantCulture, out float number))
                 {
                     error = $"Invalid number '{numText}'.";
+
                     return false;
                 }
 
                 tokens.Add(new Token(TokenType.Number, numText, number));
+
                 continue;
             }
 
             if (char.IsLetter(c) || c == '_')
             {
                 int start = i;
+                
                 i++;
+
                 while (i < expression.Length && (char.IsLetterOrDigit(expression[i]) || expression[i] == '_'))
                 {
                     i++;
                 }
 
                 string name = expression[start..i];
+
                 tokens.Add(new Token(TokenType.Variable, name, 0f));
+
                 continue;
             }
 
             if (c is '+' or '-' or '*' or '/' or '%' or '^' or '(' or ')')
             {
                 tokens.Add(new Token(TokenType.Symbol, c.ToString(), 0f));
+
                 i++;
+
                 continue;
             }
 
             error = $"Unexpected character '{c}'.";
+
             return false;
         }
 
         tokens.Add(new Token(TokenType.End, string.Empty, 0f));
+
         return true;
     }
 
@@ -149,6 +172,7 @@ internal sealed class FormulaEngine
         {
             value = _value;
             error = null;
+
             return true;
         }
     }
@@ -174,6 +198,7 @@ internal sealed class FormulaEngine
         {
             value = _binding.Value;
             error = null;
+
             return true;
         }
     }
@@ -270,6 +295,7 @@ internal sealed class FormulaEngine
             while (Match("+") || Match("-"))
             {
                 string op = Previous().Text;
+
                 if (!TryParseMulDiv(variables, out IFormulaNode? right, out error) || right is null)
                 {
                     return false;
@@ -291,6 +317,7 @@ internal sealed class FormulaEngine
             while (Match("*") || Match("/"))
             {
                 string op = Previous().Text;
+
                 if (!TryParsePowMod(variables, out IFormulaNode? right, out error) || right is null)
                 {
                     return false;
@@ -313,6 +340,7 @@ internal sealed class FormulaEngine
             while (Match("^") || Match("%"))
             {
                 string op = Previous().Text;
+                
                 if (!TryParseUnary(variables, out IFormulaNode? right, out error) || right is null)
                 {
                     return false;

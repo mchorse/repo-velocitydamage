@@ -1,0 +1,9 @@
+{
+    "name": "VelocityDamage",
+    "version_number": "1.0.0",
+    "website_url": "https://github.com/mchorse/repo-velocitydamage",
+    "description": "Adds mobs damage scaling based on a formula (base damage, velocity, level)",
+    "dependencies": [
+        "BepInEx-BepInExPack-5.4.2305"
+    ]
+}
