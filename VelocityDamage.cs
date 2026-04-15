@@ -20,6 +20,7 @@ public class VelocityDamage : BaseUnityPlugin
     
     private ConfigEntry<string>? _damageFormulaConfig;
     private ConfigEntry<string>? _tumbleEnemyDamageFormulaConfig;
+    private ConfigEntry<bool>? _debugDamageTestsConfig;
     
     private FormulaEngine? _formulaEngine;
     private FormulaEngine? _tumbleEnemyFormulaEngine;
@@ -35,12 +36,19 @@ public class VelocityDamage : BaseUnityPlugin
         _damageFormulaConfig.SettingChanged += OnDamageFormulaChanged;
         _tumbleEnemyDamageFormulaConfig = Config.Bind("Damage", "Tumble damage", DefaultTumbleEnemyFormula, "Formula used when a tumbling player damages an enemy. Variables: d/damage, v/velocity, l/level (current level number, 1-based). Supported operators: +, -, *, /, % (modulo), ^ (power), and parentheses.");
         _tumbleEnemyDamageFormulaConfig.SettingChanged += OnTumbleEnemyDamageFormulaChanged;
+        _debugDamageTestsConfig = Config.Bind("Damage", "Debug", false, "Enable FormulaEngine startup self-tests logging.");
 
         _formulaEngine = CreateFormulaEngine();
         _tumbleEnemyFormulaEngine = CreateFormulaEngine();
 
         ReloadFormulaEngine(_damageFormulaConfig.Value, isRuntimeChange: false);
         ReloadTumbleEnemyFormulaEngine(_tumbleEnemyDamageFormulaConfig.Value, isRuntimeChange: false);
+
+        if (_debugDamageTestsConfig?.Value == true)
+        {
+            FormulaEngineSelfTests.Run(Logger);
+        }
+
         Patch();
 
         Logger.LogInfo($"{Info.Metadata.GUID} v{Info.Metadata.Version} has loaded!");
